@@ -51,7 +51,6 @@ class FletBlackjackApp:
         self.config = AppConfig.load(self.config_path)
         self.tracker = CardTracker(total_decks=self.config.rules.decks)
         self.strategy = StrategyEngine(self.config.rules)
-        self.dealer_hidden_cards = 0
         self.target_zone = "player"
         self.animation_phase = False
         self.closed = False
@@ -170,11 +169,10 @@ class FletBlackjackApp:
     def _rank_matrix(self) -> ft.Container:
         dealer_target = self._target_button("dealer")
         player_target = self._target_button("player")
-        hidden_button = self._button("DEALER HIDDEN +1", self.add_hidden_dealer_card, tone="ghost", width=360)
-        dealer_target.width = 360
-        player_target.width = 360
+        dealer_target.width = 520
+        player_target.width = 520
         target_row = ft.Row(
-            controls=[dealer_target, player_target, hidden_button],
+            controls=[dealer_target, player_target],
             spacing=8,
             run_spacing=8,
             wrap=True,
@@ -445,11 +443,6 @@ class FletBlackjackApp:
         self._set_status(f"CARD INJECTED // {rank} -> {ZONE_LABELS.get(target, target)}")
         self._refresh()
 
-    def add_hidden_dealer_card(self) -> None:
-        self.dealer_hidden_cards += 1
-        self._set_status("DEALER HIDDEN CARD MARKED // NOT COUNTED")
-        self._refresh()
-
     def undo_last_card(self) -> None:
         event = self.tracker.undo_last_card()
         if event is None:
@@ -461,14 +454,12 @@ class FletBlackjackApp:
 
     def end_round(self) -> None:
         self.tracker.clear_table()
-        self.dealer_hidden_cards = 0
         self._set_status("ROUND PURGED // COUNT + HISTORY PRESERVED")
         self._refresh()
 
     def reset_deck(self) -> None:
         self.tracker.total_decks = max(1, self._int_from_field("decks", self.config.rules.decks))
         self.tracker.reset_shoe()
-        self.dealer_hidden_cards = 0
         self._set_status("DECK RESET // MEMORY CLEARED")
         self._refresh()
 
@@ -587,8 +578,6 @@ class FletBlackjackApp:
     def _draw_visuals(self) -> None:
         dealer_cards = self.tracker.current_zone_cards.get("dealer", [])
         self.dealer_strip.controls = [self._card_chip(card.rank, self.colors["cyan"]) for card in dealer_cards[:12]]
-        if self.dealer_hidden_cards:
-            self.dealer_strip.controls.append(self._card_chip(f"H{self.dealer_hidden_cards}", self.colors["muted"]))
 
         events = self.tracker.history[-30:]
         if not events:
@@ -656,10 +645,9 @@ class FletBlackjackApp:
 
     def _dealer_hand_text(self, cards: list[Card]) -> str:
         visible = self._format_cards(cards)
-        hidden = f" + HIDDEN {self.dealer_hidden_cards}" if self.dealer_hidden_cards else ""
         if cards:
-            return f"CURRENT HAND: {visible}{hidden}"
-        return f"CURRENT HAND: -{hidden}"
+            return f"CURRENT HAND: {visible}"
+        return "CURRENT HAND: -"
 
     @staticmethod
     def _format_cards(cards: list[Card]) -> str:
