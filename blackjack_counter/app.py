@@ -9,15 +9,27 @@ import flet as ft
 from .config import AppConfig, DEFAULT_CONFIG_PATH
 from .counting import CardHistoryEvent, CardTracker
 from .logging_utils import configure_logging
-from .models import Action, Card
+from .models import Action, Card, best_hand_value
 from .strategy import StrategyEngine
 
 
 RANKS = ("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
 ZONE_LABELS = {"dealer": "DEALER", "player": "MY HAND", "other": "TABLE NOISE"}
 HISTORY_ZONE_PREFIX = {"dealer": "D", "player": "ME", "other": "NOISE"}
-END_ROUND_LABEL = "\u041a\u041e\u041d\u0415\u0426 \u0420\u0410\u0423\u041d\u0414\u0410"
-FONT = "Courier New"
+END_ROUND_LABEL = "КОНЕЦ РАУНДА"
+FONT_MONO = "Consolas"
+FONT_SERIF = "Georgia"
+SUIT_CYCLE = ("♠", "♥", "♦", "♣")  # spade heart diamond club
+RED_SUITS = {"♥", "♦"}
+
+
+def _hi_lo_tag(rank: str) -> str:
+    value = Card(rank, "S").hi_lo_value
+    if value > 0:
+        return "+1"
+    if value < 0:
+        return "-1"
+    return "0"
 
 
 def _border(width: int | float, color: str) -> ft.Border:
@@ -44,6 +56,8 @@ def _enable_dpi_awareness() -> None:
 
 
 class FletBlackjackApp:
+    """AURORA COUNT — noir & gold manual blackjack console."""
+
     def __init__(self, page: ft.Page) -> None:
         self.page = page
         self.logger = configure_logging()
@@ -55,41 +69,67 @@ class FletBlackjackApp:
         self.animation_phase = False
         self.closed = False
 
+        # ------------------------------------------------------------------
+        # Noir & Gold palette: near-black warm surfaces, classic gold accents,
+        # champagne text, ivory card faces, emerald/crimson round signals.
+        # ------------------------------------------------------------------
         self.colors = {
-            "app_bg": "#06060A",
-            "shell": "#0D0A14",
-            "panel": "#171321",
-            "panel_hot": "#25112A",
-            "panel_2": "#211A31",
-            "line": "#3C3156",
-            "text": "#F7F3FF",
-            "muted": "#AFA5C5",
-            "dim": "#716985",
-            "purple": "#A855F7",
-            "violet": "#7C3AED",
-            "pink": "#F472B6",
-            "cyan": "#22D3EE",
-            "green": "#4ADE80",
-            "yellow": "#FACC15",
-            "danger": "#FB3F68",
-            "input": "#0B0912",
+            "app_bg": "#040303",
+            "shell": "#0B0906",
+            "panel": "#13100A",
+            "panel_2": "#1A150C",
+            "panel_hot": "#221A08",
+            "input": "#0D0B06",
+            "line": "#372C15",
+            "line_soft": "#261F10",
+            "gold": "#D4AF37",
+            "gold_hi": "#F6D97C",
+            "gold_deep": "#9A7B24",
+            "text": "#F4ECD4",
+            "muted": "#B3A26B",
+            "dim": "#756A48",
+            "ivory": "#F1E8CE",
+            "ink": "#161006",
+            "green": "#46C97E",
+            "danger": "#E2565E",
+            "red_suit": "#B03A3A",
+        }
+        self.action_colors = {
+            Action.HIT: self.colors["green"],
+            Action.STAND: self.colors["gold"],
+            Action.DOUBLE: self.colors["gold_hi"],
+            Action.SPLIT: "#E8C864",
+            Action.SURRENDER: self.colors["danger"],
+            Action.INSURANCE: self.colors["gold_hi"],
         }
 
         self.texts: dict[str, ft.Text] = {}
         self.fields: dict[str, ft.TextField] = {}
-        self.target_buttons: dict[str, ft.Container] = {}
+        self.target_segments: dict[str, ft.Container] = {}
+        self.target_texts: dict[str, ft.Text] = {}
         self.heat_panels: list[ft.Container] = []
         self.metric_values: dict[str, ft.Text] = {}
-        self.dealer_strip = ft.Row(spacing=8, scroll=ft.ScrollMode.AUTO)
-        self.history_bars = ft.Row(spacing=4, scroll=ft.ScrollMode.AUTO)
-        self.ramp_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.END)
+        self.heat_chip: ft.Container | None = None
+        self.shoe_progress = ft.ProgressBar(
+            value=0.0,
+            color=self.colors["gold"],
+            bgcolor=self.colors["line_soft"],
+        )
+        self.dealer_strip = ft.Row(spacing=6, wrap=True, run_spacing=6)
+        self.player_strip = ft.Row(spacing=6, wrap=True, run_spacing=6)
+        self.history_bars = ft.Row(spacing=3, scroll=ft.ScrollMode.AUTO)
+        self.ramp_row = ft.Row(spacing=10, vertical_alignment=ft.CrossAxisAlignment.END)
 
         self._configure_page()
         self._build()
-        self.logger.info("Aurora Flet manual blackjack console started")
+        self.logger.info("Aurora noir-gold blackjack console started")
+
+    # ------------------------------------------------------------------
+    # Page / layout
+    # ------------------------------------------------------------------
 
     def _configure_page(self) -> None:
-        self.page.title = "AURORA COUNT // Flet Manual Blackjack Console"
+        self.page.title = "AURORA COUNT // Noir & Gold Blackjack Console"
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.bgcolor = self.colors["app_bg"]
         self.page.padding = 0
@@ -109,192 +149,273 @@ class FletBlackjackApp:
                 self._dashboard(),
                 self._bankroll_bar(),
             ],
-            spacing=10,
+            spacing=6,
         )
 
+        felt = ft.Container(
+            width=float("inf"),
+            padding=12,
+            border=_border(1, self.colors["line_soft"]),
+            border_radius=20,
+            gradient=ft.RadialGradient(
+                center=ft.Alignment(0, -1.2),
+                radius=1.6,
+                colors=["#171208", self.colors["shell"], "#080604"],
+            ),
+            content=main,
+        )
+        # Art-deco double frame: thin outer gold hairline around the felt.
         shell = ft.Container(
             width=float("inf"),
             padding=10,
             bgcolor=self.colors["app_bg"],
             content=ft.Container(
                 width=float("inf"),
-                padding=12,
-                bgcolor=self.colors["shell"],
-                border=_border(1, "#2F2841"),
+                padding=4,
+                border=_border(1, self.colors["gold_deep"]),
                 border_radius=24,
-                content=main,
+                content=felt,
             ),
         )
         self._refresh(update=False)
         self.page.add(shell)
 
     def _topbar(self) -> ft.Container:
-        self.texts["heat"] = self._text("STEALTH MODE", size=12, color=self.colors["cyan"])
-        self.texts["status"] = self._text("TARGET LOCKED // MY HAND", size=11, color=self.colors["muted"])
-        return self._panel(
-            "CONTROL ROOM",
-            ft.Column(
-                controls=[
-                    ft.Row(
-                        controls=[
-                            self._text("BLACKJACK DECISION TERMINAL", size=23, color=self.colors["text"]),
-                            self.texts["heat"],
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    ),
-                    self.texts["status"],
-                ],
-                spacing=8,
-            ),
-            hot=True,
+        self.texts["heat"] = self._text(
+            "STEALTH MODE", size=12, color=self.colors["muted"], font=FONT_MONO
         )
+        self.heat_chip = ft.Container(
+            padding=_padding(horizontal=14, vertical=7),
+            bgcolor="#171309",
+            border=_border(1, self.colors["line"]),
+            border_radius=999,
+            animate=ft.Animation(360, ft.AnimationCurve.EASE_IN_OUT),
+            content=self.texts["heat"],
+        )
+        self.texts["status"] = self._text(
+            "TARGET LOCKED // MY HAND", size=10, color=self.colors["muted"]
+        )
+
+        wordmark = ft.Row(
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                self._text("♠", size=22, color=self.colors["gold_hi"], font=FONT_SERIF),
+                ft.Text(
+                    "AURORA COUNT",
+                    size=24,
+                    color=self.colors["gold_hi"],
+                    font_family=FONT_SERIF,
+                    weight=ft.FontWeight.BOLD,
+                    style=ft.TextStyle(letter_spacing=6),
+                ),
+                self._text("♦", size=22, color=self.colors["red_suit"], font=FONT_SERIF),
+            ],
+        )
+        subtitle = ft.Text(
+            "NOIR & GOLD // MANUAL BLACKJACK CONSOLE",
+            size=10,
+            color=self.colors["dim"],
+            font_family=FONT_MONO,
+            weight=ft.FontWeight.BOLD,
+            style=ft.TextStyle(letter_spacing=4),
+        )
+        rules_tag = self._text(
+            "6D · H17 · DAS · LS · 3:2", size=10, color=self.colors["dim"]
+        )
+
+        body = ft.Column(
+            spacing=6,
+            controls=[
+                ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[wordmark, self.heat_chip],
+                ),
+                ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Row([subtitle, self.texts["status"]], spacing=18),
+                        rules_tag,
+                    ],
+                ),
+            ],
+        )
+        return self._panel("CONTROL ROOM", body, hot=True)
 
     def _metrics(self) -> ft.Row:
         metrics = [
-            ("TRUE COUNT", "true_count", True),
-            ("RUNNING", "running_count", False),
-            ("EDGE", "edge", True),
-            ("REC BET", "recommended_bet", True),
-            ("DECKS", "decks_remaining", False),
-            ("SEEN", "seen_cards", False),
+            ("TRUE COUNT", "true_count", True, None),
+            ("RUNNING", "running_count", False, None),
+            ("EDGE", "edge", True, None),
+            ("REC BET", "recommended_bet", True, None),
+            ("DECKS LEFT", "decks_remaining", False, None),
+            ("SHOE SEEN", "seen_cards", False, self.shoe_progress),
         ]
-        cards = [self._metric_card(label, key, hot) for label, key, hot in metrics]
-        return ft.Row(
-            controls=cards,
-            spacing=10,
-            run_spacing=10,
-            wrap=True,
-        )
+        cards = []
+        for label, key, hot, extra in metrics:
+            card = self._metric_card(label, key, hot, extra)
+            card.expand = True
+            cards.append(card)
+        return ft.Row(controls=cards, spacing=10)
 
     def _rank_matrix(self) -> ft.Container:
-        dealer_target = self._target_button("dealer")
-        player_target = self._target_button("player")
-        dealer_target.width = 520
-        player_target.width = 520
-        target_row = ft.Row(
-            controls=[dealer_target, player_target],
-            spacing=8,
-            run_spacing=8,
-            wrap=True,
+        selector = self._target_selector()
+        rank_buttons = [self._rank_button(rank) for rank in RANKS]
+        rank_row = ft.Row(controls=rank_buttons, spacing=6, run_spacing=6, wrap=True)
+        body = ft.Column(
+            [selector, rank_row],
+            spacing=10,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         )
-        rank_buttons = []
-        for rank in RANKS:
-            button = self._button(rank, lambda rank=rank: self.add_card(rank), tone="purple", big=True, width=86)
-            rank_buttons.append(button)
-        rank_row = ft.Row(
-            controls=rank_buttons,
-            spacing=6,
-            run_spacing=6,
-            wrap=True,
-        )
-        return self._panel("CARD RANK MATRIX", ft.Column([target_row, rank_row], spacing=12))
+        return self._panel("CARD RANK MATRIX", body)
 
     def _dashboard(self) -> ft.Column:
-        self.texts["dealer_hand"] = self._text("CURRENT HAND: -", size=12, color=self.colors["cyan"])
-        self.texts["dealer"] = self._text("-", size=26, color=self.colors["text"])
+        self.texts["dealer_hand"] = self._text(
+            "AWAITING UPCARD", size=12, color=self.colors["gold"]
+        )
         dealer = self._panel(
             "DEALER BOARD",
-            ft.Column([self.texts["dealer_hand"], self.texts["dealer"], self.dealer_strip], spacing=12),
+            ft.Column([self.texts["dealer_hand"], self.dealer_strip], spacing=12),
             hot=True,
-            width=410,
         )
+        dealer.expand = 5
 
-        self.texts["player"] = self._text("-", size=24, color=self.colors["text"], max_lines=3)
-        self.texts["advice"] = self._text("ENTER MY CARDS", size=24, color=self.colors["cyan"], max_lines=3)
-        self.texts["deviation"] = self._text("", size=11, color=self.colors["yellow"], max_lines=3)
+        self.texts["player"] = self._text("NO CARDS", size=12, color=self.colors["gold"])
+        self.texts["advice"] = self._text(
+            "ENTER MY CARDS", size=26, color=self.colors["muted"], max_lines=2
+        )
+        self.texts["deviation"] = self._text(
+            "", size=11, color=self.colors["gold_hi"], max_lines=3
+        )
         mine = self._panel(
             "MY HAND / ACTION SURFACE",
-            ft.Column([self.texts["player"], self.texts["advice"], self.texts["deviation"]], spacing=12),
+            ft.Column(
+                [self.texts["player"], self.player_strip, self.texts["advice"], self.texts["deviation"]],
+                spacing=10,
+            ),
             hot=True,
-            width=410,
         )
+        mine.expand = 5
 
-        self.texts["recommended_bet"] = self._text("100 RUB", size=26, color=self.colors["pink"])
-        self.texts["bet_reason"] = self._text("TC < +1 // BASE BET OR SIT OUT", size=11, color=self.colors["muted"], max_lines=3)
+        self.texts["recommended_bet"] = self._text(
+            "100 RUB", size=28, color=self.colors["gold_hi"]
+        )
+        self.texts["bet_reason"] = self._text(
+            "TC < +1 // BASE BET OR SIT OUT", size=11, color=self.colors["muted"], max_lines=3
+        )
         bet = self._panel(
             "BETTING ENGINE",
             ft.Column([self.texts["recommended_bet"], self.texts["bet_reason"], self.ramp_row], spacing=12),
             hot=True,
-            width=360,
         )
+        bet.expand = 4
 
-        self.texts["other"] = self._text("-", size=18, color=self.colors["text"], max_lines=3)
+        self.texts["other"] = self._text("-", size=16, color=self.colors["text"], max_lines=3)
         noise = self._panel(
             "TABLE NOISE INPUT",
             ft.Column(
                 controls=[
-                    self._text("COUNTED INTO SHOE MEMORY. NOT USED FOR YOUR ACTION ADVICE.", size=11, color=self.colors["muted"], max_lines=2),
+                    self._text(
+                        "COUNTED INTO SHOE MEMORY. NOT USED FOR YOUR ACTION ADVICE.",
+                        size=10,
+                        color=self.colors["dim"],
+                        max_lines=2,
+                    ),
                     self.texts["other"],
                     self._mini_rank_grid("other"),
                 ],
                 spacing=10,
             ),
-            width=410,
         )
+        noise.expand = 5
 
-        self.texts["history"] = self._text("-", size=12, color=self.colors["text"], max_lines=5)
+        self.texts["history"] = self._text("-", size=11, color=self.colors["muted"], max_lines=4)
         history = self._panel(
             "CARD HISTORY SINCE RESET",
             ft.Column(
                 controls=[
-                    self._text(
-                        "Shoe memory. END ROUND clears only table cards; RESET DECK clears this history and the count.",
-                        size=11,
-                        color=self.colors["muted"],
-                        max_lines=3,
+                    ft.Row(
+                        spacing=16,
+                        controls=[
+                            self._legend_dot(self.colors["green"], "LOW"),
+                            self._legend_dot(self.colors["dim"], "NEUTRAL"),
+                            self._legend_dot(self.colors["danger"], "HIGH"),
+                        ],
                     ),
-                    self.texts["history"],
                     self.history_bars,
+                    self.texts["history"],
                 ],
                 spacing=10,
             ),
-            width=450,
         )
+        history.expand = 5
 
         controls = self._panel(
             "ROUND COMMANDS",
             ft.Column(
                 controls=[
-                    self._button("USE REC BET", self.use_recommended_bet, tone="cyan"),
+                    self._button("USE REC BET", self.use_recommended_bet, tone="solid"),
                     ft.Row(
-                        [self._button("WIN", lambda: self.apply_outcome("win"), tone="green", width=135), self._button("LOSE", lambda: self.apply_outcome("lose"), tone="danger", width=135)],
+                        [
+                            self._button("WIN", lambda: self.apply_outcome("win"), tone="green", expand=True),
+                            self._button("LOSE", lambda: self.apply_outcome("lose"), tone="danger", expand=True),
+                        ],
                         spacing=8,
                     ),
                     ft.Row(
-                        [self._button("PUSH", lambda: self.apply_outcome("push"), tone="ghost", width=135), self._button("BLACKJACK", lambda: self.apply_outcome("blackjack"), tone="hot", width=135)],
+                        [
+                            self._button("PUSH", lambda: self.apply_outcome("push"), tone="ghost", expand=True),
+                            self._button(
+                                "BLACKJACK ♠",
+                                lambda: self.apply_outcome("blackjack"),
+                                tone="solid",
+                                expand=True,
+                            ),
+                        ],
                         spacing=8,
                     ),
-                    self._button(END_ROUND_LABEL, self.end_round, tone="cyan"),
+                    self._button(
+                        END_ROUND_LABEL,
+                        self.end_round,
+                        tone="gold",
+                        tooltip="Clears table cards only. Count and history stay.",
+                    ),
                     ft.Row(
-                        [self._button("UNDO LAST", self.undo_last_card, tone="ghost", width=135), self._button("RESET DECK", self.reset_deck, tone="danger", width=135)],
+                        [
+                            self._button("UNDO LAST", self.undo_last_card, tone="ghost", expand=True),
+                            self._button(
+                                "RESET DECK",
+                                self.reset_deck,
+                                tone="danger",
+                                expand=True,
+                                tooltip="New shoe: clears count, history and table.",
+                            ),
+                        ],
                         spacing=8,
                     ),
                 ],
                 spacing=8,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
-            width=360,
         )
+        controls.expand = 4
 
         return ft.Column(
             controls=[
                 ft.Row(
                     [dealer, mine, bet],
-                    spacing=12,
-                    run_spacing=12,
-                    wrap=True,
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    spacing=10,
                     vertical_alignment=ft.CrossAxisAlignment.START,
                 ),
                 ft.Row(
                     [noise, history, controls],
-                    spacing=12,
-                    run_spacing=12,
-                    wrap=True,
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    spacing=10,
                     vertical_alignment=ft.CrossAxisAlignment.START,
                 ),
             ],
-            spacing=12,
+            spacing=10,
         )
 
     def _bankroll_bar(self) -> ft.Container:
@@ -305,81 +426,226 @@ class FletBlackjackApp:
             self._entry("MAX", "max_bet", str(self.config.betting.max_bet_rub), width=160),
             self._entry("STEP", "chip_step", str(self.config.betting.chip_step_rub), width=110),
             self._entry("DECKS", "decks", str(self.config.rules.decks), width=110),
-            self._button("APPLY", self.apply_settings, tone="purple", width=160),
+            self._button("APPLY", self.apply_settings, tone="solid", width=160),
         ]
         return self._panel(
             "BANKROLL CONTROL",
             ft.Row(controls=controls, spacing=10, run_spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.END),
         )
 
+    # ------------------------------------------------------------------
+    # Component factories
+    # ------------------------------------------------------------------
+
     def _panel(self, title: str, body: ft.Control, *, hot: bool = False, width: int | None = None) -> ft.Container:
+        header = ft.Row(
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                self._text("◆", size=9, color=self.colors["gold"]),
+                ft.Text(
+                    title,
+                    size=10,
+                    color=self.colors["muted"],
+                    font_family=FONT_MONO,
+                    weight=ft.FontWeight.BOLD,
+                    style=ft.TextStyle(letter_spacing=3),
+                ),
+                ft.Container(height=1, bgcolor=self.colors["line_soft"], expand=True),
+            ],
+        )
         panel = ft.Container(
             width=width,
             bgcolor=self.colors["panel"],
             border=_border(1, self.colors["line"]),
-            border_radius=18,
-            padding=14,
+            border_radius=16,
+            padding=12,
             animate=ft.Animation(360, ft.AnimationCurve.EASE_IN_OUT),
-            content=ft.Column(
-                controls=[self._text(title, size=11, color=self.colors["muted"]), body],
-                spacing=10,
-            ),
+            content=ft.Column(controls=[header, body], spacing=10),
         )
         if hot:
             self.heat_panels.append(panel)
         return panel
 
-    def _metric_card(self, label: str, key: str, hot: bool) -> ft.Container:
-        value = self._text("0", size=23, color=self.colors["text"])
+    def _metric_card(self, label: str, key: str, hot: bool, extra: ft.Control | None) -> ft.Container:
+        value = self._text("0", size=22, color=self.colors["text"])
         self.metric_values[key] = value
-        return self._panel(label, value, hot=hot, width=210)
+        rows: list[ft.Control] = [
+            ft.Container(
+                height=2,
+                border_radius=2,
+                gradient=self._gold_gradient(),
+            ),
+            ft.Text(
+                label,
+                size=9,
+                color=self.colors["dim"],
+                font_family=FONT_MONO,
+                weight=ft.FontWeight.BOLD,
+                style=ft.TextStyle(letter_spacing=2),
+            ),
+            value,
+        ]
+        if extra is not None:
+            rows.append(extra)
+        panel = ft.Container(
+            height=86,
+            bgcolor=self.colors["panel"],
+            border=_border(1, self.colors["line"]),
+            border_radius=14,
+            padding=_padding(horizontal=14, vertical=10),
+            animate=ft.Animation(360, ft.AnimationCurve.EASE_IN_OUT),
+            content=ft.Column(rows, spacing=5, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+        )
+        if hot:
+            self.heat_panels.append(panel)
+        return panel
+
+    def _gold_gradient(self, *, vertical: bool = False) -> ft.LinearGradient:
+        begin = ft.Alignment(0, -1) if vertical else ft.Alignment(-1, 0)
+        end = ft.Alignment(0, 1) if vertical else ft.Alignment(1, 0)
+        return ft.LinearGradient(
+            colors=[self.colors["gold_deep"], self.colors["gold"], self.colors["gold_hi"]],
+            begin=begin,
+            end=end,
+        )
 
     def _button(
         self,
         text: str,
         command: Callable[[], None],
         *,
-        tone: str = "purple",
+        tone: str = "gold",
         big: bool = False,
         width: int | None = None,
+        expand: bool = False,
+        tooltip: str | None = None,
     ) -> ft.Container:
         palette = {
-            "purple": ("#241832", self.colors["purple"]),
-            "cyan": ("#0C2530", self.colors["cyan"]),
-            "green": ("#0F2A1B", self.colors["green"]),
-            "danger": ("#30101B", self.colors["danger"]),
-            "hot": ("#321238", self.colors["pink"]),
-            "ghost": ("#181420", self.colors["muted"]),
+            "gold": ("#1C1607", self.colors["gold_hi"], self.colors["line"]),
+            "green": ("#0D2117", self.colors["green"], "#1E3A2B"),
+            "danger": ("#2A0F12", "#F08A90", "#4A1B20"),
+            "ghost": ("#151209", self.colors["muted"], self.colors["line_soft"]),
         }
-        bg, fg = palette.get(tone, palette["purple"])
-        return ft.Container(
+        # NOTE: expand must stay None (not False) for buttons placed inside
+        # wrap rows — Flutter forbids Flexible children inside Wrap.
+        expand_value = True if expand else None
+        if tone == "solid":
+            button = ft.Container(
+                width=width,
+                height=40 if big else 36,
+                gradient=self._gold_gradient(),
+                border=_border(1, self.colors["gold_deep"]),
+                border_radius=12,
+                alignment=_align_center(),
+                ink=True,
+                expand=expand_value,
+                tooltip=tooltip,
+                on_click=lambda _event: command(),
+                content=self._text(text, size=13 if big else 11, color=self.colors["ink"], text_align=ft.TextAlign.CENTER, max_lines=1),
+            )
+            return button
+        bg, fg, line = palette.get(tone, palette["gold"])
+        button = ft.Container(
             width=width,
             height=40 if big else 36,
             bgcolor=bg,
-            border=_border(1, self.colors["line"]),
-            border_radius=13,
+            border=_border(1, line),
+            border_radius=12,
             alignment=_align_center(),
             ink=True,
+            expand=expand_value,
+            tooltip=tooltip,
             on_click=lambda _event: command(),
-            content=self._text(text, size=14 if big else 11, color=fg, text_align=ft.TextAlign.CENTER, max_lines=1),
+            content=self._text(text, size=13 if big else 11, color=fg, text_align=ft.TextAlign.CENTER, max_lines=1),
         )
-
-    def _target_button(self, zone: str) -> ft.Container:
-        button = self._button(ZONE_LABELS[zone], lambda zone=zone: self.set_target(zone), tone="ghost")
-        self.target_buttons[zone] = button
+        self._attach_hover(button, line, self.colors["gold"])
         return button
+
+    def _rank_button(self, rank: str) -> ft.Container:
+        tag = _hi_lo_tag(rank)
+        tag_color = {
+            "+1": self.colors["green"],
+            "0": self.colors["dim"],
+            "-1": self.colors["danger"],
+        }[tag]
+        button = ft.Container(
+            width=116,
+            height=52,
+            bgcolor="#1C1607",
+            border=_border(1, self.colors["line"]),
+            border_radius=12,
+            alignment=_align_center(),
+            ink=True,
+            on_click=lambda _event, rank=rank: self.add_card(rank),
+            content=ft.Column(
+                spacing=1,
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    self._text(rank, size=17, color=self.colors["gold_hi"], text_align=ft.TextAlign.CENTER),
+                    self._text(tag, size=9, color=tag_color, text_align=ft.TextAlign.CENTER),
+                ],
+            ),
+        )
+        self._attach_hover(button, self.colors["line"], self.colors["gold"])
+        return button
+
+    def _attach_hover(self, button: ft.Container, idle_color: str, hover_color: str) -> None:
+        def _on_hover(event: ft.Event) -> None:
+            hovered = event.data in (True, "true")
+            button.border = _border(1, hover_color if hovered else idle_color)
+            try:
+                button.update()
+            except Exception:
+                pass
+
+        button.on_hover = _on_hover
+
+    def _target_selector(self) -> ft.Container:
+        segments = []
+        for zone in ("dealer", "player"):
+            text = self._text(
+                ZONE_LABELS[zone], size=12, color=self.colors["muted"], text_align=ft.TextAlign.CENTER
+            )
+            self.target_texts[zone] = text
+            segment = ft.Container(
+                expand=True,
+                height=40,
+                border_radius=9,
+                alignment=_align_center(),
+                ink=True,
+                animate=ft.Animation(200, ft.AnimationCurve.EASE_IN_OUT),
+                on_click=lambda _event, zone=zone: self.set_target(zone),
+                content=text,
+            )
+            self.target_segments[zone] = segment
+            segments.append(segment)
+        return ft.Container(
+            padding=3,
+            bgcolor=self.colors["input"],
+            border=_border(1, self.colors["line"]),
+            border_radius=12,
+            content=ft.Row(segments, spacing=3),
+        )
 
     def _mini_rank_grid(self, zone: str) -> ft.Row:
         buttons = []
         for rank in RANKS:
             button = self._button(rank, lambda rank=rank, zone=zone: self.add_card(rank, zone), tone="ghost")
-            button.width = 58
+            button.width = 52
+            button.height = 32
             buttons.append(button)
+        return ft.Row(controls=buttons, wrap=True, spacing=6, run_spacing=6)
+
+    def _legend_dot(self, color: str, label: str) -> ft.Row:
         return ft.Row(
-            controls=buttons,
-            wrap=True,
             spacing=6,
-            run_spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Container(width=8, height=8, bgcolor=color, border_radius=2),
+                self._text(label, size=9, color=self.colors["dim"]),
+            ],
         )
 
     def _entry(self, label: str, key: str, value: str, width: int | None = None) -> ft.Container:
@@ -387,18 +653,32 @@ class FletBlackjackApp:
             value=value,
             height=42,
             text_size=13,
-            text_style=ft.TextStyle(font_family=FONT, weight=ft.FontWeight.BOLD),
+            text_style=ft.TextStyle(font_family=FONT_MONO, weight=ft.FontWeight.BOLD),
             color=self.colors["text"],
             bgcolor=self.colors["input"],
             border_color=self.colors["line"],
-            focused_border_color=self.colors["cyan"],
+            focused_border_color=self.colors["gold"],
+            cursor_color=self.colors["gold"],
             border_radius=10,
             content_padding=_padding(horizontal=10, vertical=8),
         )
         self.fields[key] = field
         return ft.Container(
             width=width,
-            content=ft.Column([self._text(label, size=10, color=self.colors["muted"]), field], spacing=4),
+            content=ft.Column(
+                [
+                    ft.Text(
+                        label,
+                        size=9,
+                        color=self.colors["dim"],
+                        font_family=FONT_MONO,
+                        weight=ft.FontWeight.BOLD,
+                        style=ft.TextStyle(letter_spacing=2),
+                    ),
+                    field,
+                ],
+                spacing=4,
+            ),
         )
 
     def _text(
@@ -409,17 +689,64 @@ class FletBlackjackApp:
         color: str,
         max_lines: int | None = None,
         text_align: ft.TextAlign = ft.TextAlign.START,
+        font: str = FONT_MONO,
     ) -> ft.Text:
         return ft.Text(
             value=value,
             size=size,
             color=color,
-            font_family=FONT,
+            font_family=font,
             weight=ft.FontWeight.BOLD,
             overflow=ft.TextOverflow.ELLIPSIS,
             max_lines=max_lines,
             text_align=text_align,
         )
+
+    def _card_face(self, rank: str, index: int, *, upcard: bool = False) -> ft.Container:
+        suit = SUIT_CYCLE[index % len(SUIT_CYCLE)]
+        suit_color = self.colors["red_suit"] if suit in RED_SUITS else "#221A08"
+        face = ft.Container(
+            width=44,
+            height=58,
+            bgcolor=self.colors["ivory"],
+            border=_border(2 if upcard else 1, self.colors["gold"] if upcard else "#C7B98F"),
+            border_radius=8,
+            alignment=_align_center(),
+            content=ft.Column(
+                spacing=0,
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Text(
+                        rank,
+                        size=16,
+                        color="#221A08",
+                        font_family=FONT_SERIF,
+                        weight=ft.FontWeight.BOLD,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                    ft.Text(
+                        suit,
+                        size=13,
+                        color=suit_color,
+                        font_family=FONT_SERIF,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                ],
+            ),
+        )
+        if upcard:
+            face.shadow = ft.BoxShadow(
+                blur_radius=14,
+                spread_radius=0,
+                color="#59D4AF37",
+                offset=ft.Offset(0, 0),
+            )
+        return face
+
+    # ------------------------------------------------------------------
+    # Event handlers
+    # ------------------------------------------------------------------
 
     def set_target(self, zone: str) -> None:
         self.target_zone = zone
@@ -428,19 +755,18 @@ class FletBlackjackApp:
         self.page.update()
 
     def _update_target_buttons(self) -> None:
-        for zone, button in self.target_buttons.items():
+        for zone, segment in self.target_segments.items():
             selected = zone == self.target_zone
-            button.bgcolor = "#2D1D46" if selected else "#181420"
-            button.border = _border(1, self.colors["cyan"] if selected else self.colors["line"])
-            if isinstance(button.content, ft.Text):
-                button.content.color = self.colors["cyan"] if selected else self.colors["muted"]
+            segment.gradient = self._gold_gradient() if selected else None
+            segment.bgcolor = None
+            self.target_texts[zone].color = self.colors["ink"] if selected else self.colors["muted"]
 
     def add_card(self, rank: str, zone: str | None = None) -> None:
         target = zone or self.target_zone
         card = Card(rank, "S")
         self.tracker.add_manual_card(target, card)
         self.logger.info("Manual card added: zone=%s rank=%s", target, rank)
-        self._set_status(f"CARD INJECTED // {rank} -> {ZONE_LABELS.get(target, target)}")
+        self._set_status(f"CARD DEALT // {rank} -> {ZONE_LABELS.get(target, target)}")
         self._refresh()
 
     def undo_last_card(self) -> None:
@@ -454,13 +780,13 @@ class FletBlackjackApp:
 
     def end_round(self) -> None:
         self.tracker.clear_table()
-        self._set_status("ROUND PURGED // COUNT + HISTORY PRESERVED")
+        self._set_status("ROUND CLEARED // COUNT + HISTORY PRESERVED")
         self._refresh()
 
     def reset_deck(self) -> None:
         self.tracker.total_decks = max(1, self._int_from_field("decks", self.config.rules.decks))
         self.tracker.reset_shoe()
-        self._set_status("DECK RESET // MEMORY CLEARED")
+        self._set_status("FRESH SHOE // MEMORY CLEARED")
         self._refresh()
 
     def apply_settings(self) -> None:
@@ -500,20 +826,24 @@ class FletBlackjackApp:
             delta = int(round(bet * self.config.rules.blackjack_payout))
         self.fields["balance"].value = str(max(0, balance + delta))
         self.end_round()
-        self._set_status(f"{outcome.upper()} // BALANCE {'+' if delta >= 0 else ''}{delta} RUB // ROUND PURGED")
+        self._set_status(f"{outcome.upper()} // BALANCE {'+' if delta >= 0 else ''}{delta} RUB // ROUND CLEARED")
         self.page.update()
+
+    # ------------------------------------------------------------------
+    # Refresh pipeline
+    # ------------------------------------------------------------------
 
     def _refresh(self, *, update: bool = True) -> None:
         state = self.tracker.game_state()
-        self.texts["dealer"].value = self._format_cards(state.dealer_cards)
-        self.texts["player"].value = self._format_cards(state.active_player_hand)
         self.texts["other"].value = self._format_cards(self.tracker.current_zone_cards.get("other", []))
-        self.texts["dealer_hand"].value = self._dealer_hand_text(state.dealer_cards)
         self.texts["history"].value = self._format_history(self.tracker.history)
-        self.metric_values["running_count"].value = str(state.running_count)
+        self.metric_values["running_count"].value = f"{state.running_count:+d}" if state.running_count else "0"
         self.metric_values["true_count"].value = f"{int(state.true_count):+d}"
         self.metric_values["decks_remaining"].value = f"{state.decks_remaining:.2f}"
         self.metric_values["seen_cards"].value = str(state.seen_cards)
+        total_cards = max(1, self.tracker.total_decks * 52)
+        self.shoe_progress.value = min(1.0, state.seen_cards / total_cards)
+        self._refresh_hands(state)
         self._refresh_advice()
         self._refresh_bet()
         self._refresh_signal_colors()
@@ -522,19 +852,64 @@ class FletBlackjackApp:
         if update:
             self.page.update()
 
+    def _refresh_hands(self, state) -> None:
+        dealer_cards = state.dealer_cards
+        self.dealer_strip.controls = [
+            self._card_face(card.rank, index, upcard=index == 0)
+            for index, card in enumerate(dealer_cards[:12])
+        ]
+        if dealer_cards:
+            value = best_hand_value(dealer_cards)
+            soft = "SOFT " if value.soft else ""
+            self.texts["dealer_hand"].value = (
+                f"UPCARD {dealer_cards[0].rank} // SHOWING {soft}{value.total}"
+            )
+        else:
+            self.dealer_strip.controls = [self._empty_slot()]
+            self.texts["dealer_hand"].value = "AWAITING UPCARD"
+
+        player_cards = state.active_player_hand
+        self.player_strip.controls = [
+            self._card_face(card.rank, index + 1) for index, card in enumerate(player_cards[:12])
+        ]
+        if player_cards:
+            value = best_hand_value(player_cards)
+            label = f"{'SOFT' if value.soft else 'HARD'} {value.total}"
+            if value.total > 21:
+                label += " // BUST"
+            elif value.total == 21 and len(player_cards) == 2:
+                label += " // BLACKJACK ♠"
+            self.texts["player"].value = label
+        else:
+            self.player_strip.controls = [self._empty_slot()]
+            self.texts["player"].value = "NO CARDS"
+
+    def _empty_slot(self) -> ft.Container:
+        return ft.Container(
+            width=44,
+            height=58,
+            border=_border(1, self.colors["line_soft"]),
+            border_radius=8,
+            alignment=_align_center(),
+            content=self._text("?", size=14, color=self.colors["dim"], text_align=ft.TextAlign.CENTER),
+        )
+
     def _refresh_advice(self) -> None:
         state = self.tracker.game_state()
         dealer_upcard = state.dealer_cards[0] if state.dealer_cards else None
         if not state.active_player_hand:
             self.texts["advice"].value = "ENTER MY CARDS"
+            self.texts["advice"].color = self.colors["muted"]
             self.texts["deviation"].value = ""
             return
         if dealer_upcard is None:
             self.texts["advice"].value = "ENTER DEALER UPCARD"
+            self.texts["advice"].color = self.colors["muted"]
             self.texts["deviation"].value = ""
             return
         advice = self.strategy.advise(state.active_player_hand, dealer_upcard, state.true_count)
         self.texts["advice"].value = advice.action.value.upper()
+        self.texts["advice"].color = self.action_colors.get(advice.action, self.colors["gold"])
         deviation = advice.reason if advice.is_deviation else ""
         insurance = self.strategy.insurance_advice(dealer_upcard, state.true_count)
         if insurance and insurance.action == Action.INSURANCE:
@@ -545,7 +920,7 @@ class FletBlackjackApp:
         state = self.tracker.game_state()
         amount = self._recommended_bet_amount()
         edge = self.config.betting.base_edge_pct + int(state.true_count) * self.config.betting.edge_per_true_count_pct
-        self.metric_values["recommended_bet"].value = f"{amount} RUB"
+        self.metric_values["recommended_bet"].value = f"{amount}"
         self.texts["recommended_bet"].value = f"{amount} RUB"
         self.metric_values["edge"].value = f"{edge:+.2f}%"
         tc = int(state.true_count)
@@ -558,76 +933,100 @@ class FletBlackjackApp:
     def _refresh_signal_colors(self) -> None:
         tc = int(self.tracker.game_state().true_count)
         if tc >= 4:
-            self.texts["heat"].value = "ADVANTAGE MODE // HIGH COUNT"
+            heat_text, heat_color, chip_bg = "GOLDEN SHOE // MAX ADVANTAGE", self.colors["ink"], None
         elif tc >= 1:
-            self.texts["heat"].value = "POSITIVE SHOE"
+            heat_text, heat_color, chip_bg = "POSITIVE SHOE", self.colors["gold_hi"], "#221A08"
         elif tc < 0:
-            self.texts["heat"].value = "COLD SHOE"
+            heat_text, heat_color, chip_bg = "COLD SHOE", self.colors["danger"], "#260D10"
         else:
-            self.texts["heat"].value = "STEALTH MODE"
+            heat_text, heat_color, chip_bg = "STEALTH MODE", self.colors["muted"], "#171309"
+        self.texts["heat"].value = heat_text
+        self.texts["heat"].color = heat_color
+        if self.heat_chip is not None:
+            if tc >= 4:
+                self.heat_chip.gradient = self._gold_gradient()
+                self.heat_chip.bgcolor = None
+                self.heat_chip.border = _border(1, self.colors["gold"])
+            else:
+                self.heat_chip.gradient = None
+                self.heat_chip.bgcolor = chip_bg
+                self.heat_chip.border = _border(1, self.colors["line"])
 
-        color = self.colors["cyan"] if tc >= 1 else self.colors["muted"]
+        value_color = self.colors["gold"] if tc >= 1 else self.colors["text"]
         if tc < 0:
-            color = self.colors["danger"]
+            value_color = self.colors["danger"]
         if tc >= 4:
-            color = self.colors["pink"]
+            value_color = self.colors["gold_hi"]
         for key in ("true_count", "recommended_bet", "edge"):
-            self.metric_values[key].color = color
+            self.metric_values[key].color = value_color
         self._apply_heat()
 
     def _draw_visuals(self) -> None:
-        dealer_cards = self.tracker.current_zone_cards.get("dealer", [])
-        self.dealer_strip.controls = [self._card_chip(card.rank, self.colors["cyan"]) for card in dealer_cards[:12]]
-
-        events = self.tracker.history[-30:]
+        events = self.tracker.history[-40:]
         if not events:
             self.history_bars.controls = [self._text("NO CARDS IN STREAM", size=10, color=self.colors["dim"])]
         else:
             bars = []
             for event in events:
                 value = event.card.hi_lo_value
-                color = self.colors["green"] if value > 0 else self.colors["danger"] if value < 0 else self.colors["muted"]
-                bars.append(ft.Container(width=12, height=38, bgcolor=color, border_radius=5))
+                color = (
+                    self.colors["green"]
+                    if value > 0
+                    else self.colors["danger"] if value < 0 else self.colors["dim"]
+                )
+                bars.append(ft.Container(width=10, height=34, bgcolor=color, border_radius=4))
             self.history_bars.controls = bars
 
         units = self._bet_units()
         hot = int(self.tracker.game_state().true_count) >= 4
         self.ramp_row.controls = []
         for index in range(1, 9):
-            color = self.colors["pink"] if index <= units and hot else self.colors["cyan"] if index <= units else "#302846"
+            active = index <= units
+            coins = []
+            for _coin in range(index):
+                coin = ft.Container(width=30, height=6, border_radius=3)
+                if active:
+                    coin.gradient = self._gold_gradient()
+                    if hot:
+                        coin.border = _border(1, self.colors["gold_hi"])
+                else:
+                    coin.bgcolor = "#241D0E"
+                coins.append(coin)
+            label_color = self.colors["gold_hi"] if index == units else self.colors["dim"]
             self.ramp_row.controls.append(
                 ft.Column(
                     controls=[
-                        ft.Container(width=28, height=12 + index * 5, bgcolor=color, border_radius=6),
-                        self._text(str(index), size=8, color=self.colors["muted"], text_align=ft.TextAlign.CENTER),
+                        ft.Column(coins, spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                        self._text(str(index), size=9, color=label_color, text_align=ft.TextAlign.CENTER),
                     ],
                     horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                     spacing=4,
                 )
             )
 
-    def _card_chip(self, text: str, color: str) -> ft.Container:
-        return ft.Container(
-            width=42,
-            height=38,
-            alignment=_align_center(),
-            bgcolor="#11101A",
-            border=_border(1, color),
-            border_radius=9,
-            content=self._text(text, size=12, color=self.colors["text"], text_align=ft.TextAlign.CENTER),
-        )
-
     def _apply_heat(self) -> None:
         tc = int(self.tracker.game_state().true_count)
         if tc >= 4:
-            border = self.colors["pink"] if self.animation_phase else self.colors["cyan"]
-            bg = self.colors["panel_hot"] if self.animation_phase else self.colors["panel"]
+            border = self.colors["gold"]
+            bg = self.colors["panel_hot"]
+            shadow = ft.BoxShadow(
+                blur_radius=22,
+                spread_radius=0,
+                color="#40D4AF37",
+                offset=ft.Offset(0, 0),
+            )
         else:
             border = self.colors["line"]
             bg = self.colors["panel"]
+            shadow = None
         for panel in self.heat_panels:
             panel.bgcolor = bg
             panel.border = _border(1, border)
+            panel.shadow = shadow
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
 
     def _recommended_bet_amount(self) -> int:
         base = max(1, self._int_from_field("base_bet", self.config.betting.min_bet_rub))
@@ -642,12 +1041,6 @@ class FletBlackjackApp:
         if tc < 1:
             return 1
         return max(1, min(tc, 8))
-
-    def _dealer_hand_text(self, cards: list[Card]) -> str:
-        visible = self._format_cards(cards)
-        if cards:
-            return f"CURRENT HAND: {visible}"
-        return "CURRENT HAND: -"
 
     @staticmethod
     def _format_cards(cards: list[Card]) -> str:

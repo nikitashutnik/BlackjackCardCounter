@@ -15,9 +15,10 @@ AURORA COUNT is a Windows desktop assistant for manual blackjack card counting.
 It does not read the screen, click the casino UI, place bets, or automate play.
 Cards are entered only through the app buttons.
 
-The project is built around a compact dark Flet interface with Courier New bold
-terminal styling. It tracks the shoe, shows the current table state, recommends
-the next player action, and calculates a conservative bet ramp in rubles.
+The project is built around a "Noir & Gold" Flet interface: near-black surfaces
+with classic gold accents, ivory playing-card faces, and monospace instrument
+readouts. It tracks the shoe, shows the current table state, recommends the
+next player action, and calculates a conservative bet ramp in rubles.
 
 Default rules:
 
@@ -39,7 +40,11 @@ Default rules:
 - `END ROUND` clears only current table cards.
 - `RESET DECK` clears table cards, history, running count, true count, and shoe state.
 - Responsive Flet layout with wrapping panels and scroll support.
-- High-count visual mode when the true count reaches `+4` or higher.
+- Hi-Lo value tags (`+1 / 0 / -1`) directly on every rank button.
+- Cards rendered as ivory mini playing-card faces; dealer upcard is highlighted.
+- Gold chip-stack bet ramp and shoe depletion bar.
+- "Golden Shoe" visual mode: gold glow on key panels when the true count
+  reaches `+4` or higher.
 - Previous CustomTkinter interface kept as a backup entry point.
 
 ## Betting Model
